@@ -196,6 +196,10 @@ export interface NativeJudgeConnection {
 	/** Static headers attached to judgment requests (e.g. proxy routing, gateway auth). */
 	headers?: Record<string, string>;
 	fetch?: FetchImpl;
+	/** Per-attempt HTTP timeout in ms; defaults to {@link NativeJudgeOptions.timeoutMs}'s default. */
+	timeoutMs?: number;
+	/** HTTP attempts per request; defaults to {@link NativeJudgeOptions.maxAttempts}'s default. */
+	maxAttempts?: number;
 }
 
 export interface NativeJudgeOptions extends NativeJudgeConnection {
@@ -207,8 +211,6 @@ export interface NativeJudgeOptions extends NativeJudgeConnection {
 	baseUrl?: string;
 	/** Wire model id; defaults to {@link typesafeModel}. */
 	model?: string;
-	/** Per-attempt timeout; defaults to {@link DEFAULT_TIMEOUT_MS}. */
-	timeoutMs?: number;
 	/**
 	 * Most questions per request the endpoint accepts, a positive integer; larger
 	 * requests are split. Unset: no cap.
@@ -260,7 +262,9 @@ export function isGatewayCredentialsExhausted(error: unknown): boolean {
 	);
 }
 
+/** Default per-attempt timeout ({@link NativeJudgeOptions.timeoutMs}); configuration may override it. */
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** Default HTTP attempts per request ({@link NativeJudgeOptions.maxAttempts}); configuration may override it. */
 const MAX_ATTEMPTS = 3;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 5_000;
@@ -404,6 +408,7 @@ export class NativeJudge implements Judge {
 	readonly #headers: Record<string, string> | undefined;
 	readonly #fetch: FetchImpl;
 	readonly #timeoutMs: number;
+	readonly #maxAttempts: number;
 	readonly #maxQuestions: number | undefined;
 	readonly #imageInput: JudgmentImageInput | undefined;
 	readonly #extraBody: Record<string, unknown> | undefined;
@@ -418,6 +423,7 @@ export class NativeJudge implements Judge {
 		this.#headers = options.headers;
 		this.#fetch = options.fetch ?? fetch;
 		this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+		this.#maxAttempts = options.maxAttempts ?? MAX_ATTEMPTS;
 		if (options.maxQuestions !== undefined && !(Number.isInteger(options.maxQuestions) && options.maxQuestions > 0)) {
 			throw new RangeError(`NativeJudge maxQuestions must be a positive integer, got ${options.maxQuestions}`);
 		}
@@ -618,7 +624,7 @@ export class NativeJudge implements Judge {
 					}),
 				);
 			} catch (error) {
-				if (signal?.aborted || attempt + 1 >= MAX_ATTEMPTS) throw error;
+				if (signal?.aborted || attempt + 1 >= this.#maxAttempts) throw error;
 				await Bun.sleep(backoffMs(attempt, undefined));
 				continue;
 			}
@@ -631,7 +637,7 @@ export class NativeJudge implements Judge {
 			const transient =
 				(response.status === 408 || response.status === 429 || response.status >= 500) &&
 				!isGatewayCredentialsExhausted(error);
-			if (!transient || attempt + 1 >= MAX_ATTEMPTS) throw error;
+			if (!transient || attempt + 1 >= this.#maxAttempts) throw error;
 			await Bun.sleep(backoffMs(attempt, response.headers));
 		}
 	}

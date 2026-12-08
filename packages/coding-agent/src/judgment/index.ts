@@ -59,7 +59,11 @@ import { normalizeModelContextImages } from "../utils/image-loading";
 import { type FittedImage, fitImage } from "../utils/image-resize";
 import { cfgNoJudge, cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
-import { cfgJudgmentAttemptTimeoutMs } from "../config/model-settings";
+import {
+	cfgJudgmentAttemptTimeoutMs,
+	cfgJudgmentMaxAttempts,
+	cfgJudgmentRequestTimeoutMs,
+} from "../config/model-settings";
 import {
 	formatModelStringWithRouting,
 	resolveModelRoleValue,
@@ -622,6 +626,13 @@ export class ChainJudge implements Judge {
 		const requiresImages = (request?.images?.length ?? 0) > 0;
 		const signal = options.signal;
 		const timeoutMs = cfgJudgmentAttemptTimeoutMs.get(this.#deps.settings);
+		const requestTimeoutMs = cfgJudgmentRequestTimeoutMs.get(this.#deps.settings);
+		const maxAttempts = cfgJudgmentMaxAttempts.get(this.#deps.settings);
+		// The outer cap must beat the candidate's own per-attempt budget to change anything: arming it
+		// above the budget the candidate already enforces aborts requests the native judge would have
+		// completed and then skips the route for CANDIDATE_TIMEOUT_COOLDOWN_MS — a slow judge would
+		// degrade every judgment to its fallback while still paying the upstream round.
+		const outerCapBinds = timeoutMs < requestTimeoutMs * maxAttempts;
 		let lastFailure: string | undefined;
 		let lastUnavailable: string | undefined;
 		let compatibleCandidate = false;
@@ -662,7 +673,10 @@ export class ChainJudge implements Judge {
 			try {
 				// Image fitting is local work, not evidence that a provider route has stalled.
 				const prepared = prepare ? await untilAborted(signal, () => prepare(candidate.model, kind)) : undefined;
-				timeout = kind === "native" && configuredFallbackRemains ? AbortSignal.timeout(timeoutMs) : undefined;
+				timeout =
+					kind === "native" && configuredFallbackRemains && outerCapBinds
+						? AbortSignal.timeout(timeoutMs)
+						: undefined;
 				const candidateSignal = timeout ? (signal ? AbortSignal.any([signal, timeout]) : timeout) : signal;
 				const judge = await untilAborted(candidateSignal, () => this.#createJudge(candidate, candidateSignal));
 				if (!judge) {
@@ -682,7 +696,12 @@ export class ChainJudge implements Judge {
 				}
 				const timedOut =
 					timeout !== undefined && (timeout.aborted || (error instanceof Error && error.name === "TimeoutError"));
-				if (!timedOut && isAbortOrTimeout(error)) throw error;
+				// An armed outer cap owns failure classification: its timeout failovers. With the cap disarmed
+				// (cap ≥ the candidate's own budget) a candidate dying at its own budget surfaces a bare
+				// TimeoutError too; rethrowing it here would end the judgment instead of reaching the
+				// configured fallback. Caller aborts already rethrew above, so only the candidate's own
+				// budget death falls through to the fallback attempt.
+				if (!timedOut && timeout !== undefined && isAbortOrTimeout(error)) throw error;
 				const rejected = rejectionOf(error);
 				if (rejected) {
 					const fresh = !rejections.has(identity);
@@ -826,7 +845,12 @@ export class ChainJudge implements Judge {
 		const apiKey = this.#deps.registry.resolver(model, this.#deps.sessionId);
 		if (isJudgmentApi(model.api)) {
 			const headers = await this.#deps.registry.resolveModelHeaders(model, signal);
-			const judge = createNativeJudge(model, { apiKey, headers });
+			const judge = createNativeJudge(model, {
+				apiKey,
+				headers,
+				timeoutMs: cfgJudgmentRequestTimeoutMs.get(this.#deps.settings),
+				maxAttempts: cfgJudgmentMaxAttempts.get(this.#deps.settings),
+			});
 			const registry = this.#deps.registry;
 			return withCandidateSignal(
 				nativeJudge(

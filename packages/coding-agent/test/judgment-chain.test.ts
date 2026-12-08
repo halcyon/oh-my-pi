@@ -14,7 +14,12 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import * as ai from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { cfgJudgmentAttemptTimeoutMs, cfgModelRoles } from "@oh-my-pi/pi-coding-agent/config/model-settings";
+import {
+	cfgJudgmentAttemptTimeoutMs,
+	cfgJudgmentMaxAttempts,
+	cfgJudgmentRequestTimeoutMs,
+	cfgModelRoles,
+} from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
@@ -817,6 +822,49 @@ describe("ChainJudge", () => {
 			expect((await new ChainJudge(fixture.deps).judge(request)).model).toBe("loopback-primary");
 			expect(fixture.attempted).toEqual(["loopback-primary"]);
 		});
+
+		it("lets a native candidate finish when the configured cap exceeds its own request budget", async () => {
+			using fixture = nativeLoopback({ delayPrimaryMs: 200 });
+			cfgJudgmentAttemptTimeoutMs.override(fixture.deps.settings, 5_000);
+			cfgJudgmentRequestTimeoutMs.override(fixture.deps.settings, 250);
+			cfgJudgmentMaxAttempts.override(fixture.deps.settings, 1);
+			fixture.recover();
+			// Budget 250 ms × 1 attempt < cap 5 s: the cap is disarmed, so the primary completes
+			// inside its own budget instead of being cancelled for the cooldown.
+			const result = await new ChainJudge(fixture.deps).judge(request);
+			expect(result.model).toBe("loopback-primary");
+			expect(fixture.attempted).toEqual(["loopback-primary"]);
+		}, 7_000);
+
+		it("fails over when a disarmed candidate dies at its own request budget", async () => {
+			using fixture = nativeLoopback();
+			cfgJudgmentAttemptTimeoutMs.override(fixture.deps.settings, 5_000);
+			cfgJudgmentRequestTimeoutMs.override(fixture.deps.settings, 250);
+			cfgJudgmentMaxAttempts.override(fixture.deps.settings, 3);
+			// Cap 5 s ≥ budget (250 ms × 3): the cap is disarmed, so the stalled primary exhausts
+			// its own attempts (~2.3 s with backoff) and the configured backup answers instead of
+			// the whole judgment failing with its TimeoutError. Each attempt reaches the server.
+			const result = await new ChainJudge(fixture.deps).judge(request);
+			expect(result.model).toBe("loopback-backup");
+			expect(fixture.attempted).toEqual([
+				"loopback-primary",
+				"loopback-primary",
+				"loopback-primary",
+				"loopback-backup",
+			]);
+		}, 7_000);
+
+		it("applies the configured cap when it is shorter than the candidate's own request budget", async () => {
+			using fixture = nativeLoopback({ delayPrimaryMs: 400 });
+			cfgJudgmentRequestTimeoutMs.override(fixture.deps.settings, 250);
+			cfgJudgmentMaxAttempts.override(fixture.deps.settings, 1);
+			// Budget 250 ms × 1 attempt > cap 200 ms (fixture): the cap binds, the primary is cut
+			// off, the backup answers.
+			fixture.recover();
+			const result = await new ChainJudge(fixture.deps).judge(request);
+			expect(result.model).toBe("loopback-backup");
+			expect(fixture.attempted).toEqual(["loopback-primary", "loopback-backup"]);
+		}, 7_000);
 
 		it("bounds native response bodies that stop arriving after the headers", async () => {
 			using fixture = nativeLoopback({ hangBody: true });

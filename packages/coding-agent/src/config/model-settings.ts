@@ -187,6 +187,37 @@ export const cfgJudgmentAttemptTimeoutMs = register({
 	},
 });
 
+/**
+ * Per-attempt timeout of one native judgment HTTP request (credentials,
+ * headers, response body): the budget one attempt of the native judge client
+ * has before aborting. Raise for slow self-hosted judges (np=1 llama.cpp
+ * servers answer multi-question judgments serially).
+ */
+export const cfgJudgmentRequestTimeoutMs = register({
+	id: "judgment.requestTimeoutMs",
+	type: "number",
+	default: 10_000,
+	validate: raw => {
+		if (raw === undefined || raw === null) return;
+		if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw <= 0) {
+			throw new Error("judgment.requestTimeoutMs must be a positive safe integer");
+		}
+	},
+});
+
+/** HTTP attempts one native judgment request may spend (429/5xx/transport errors retry). */
+export const cfgJudgmentMaxAttempts = register({
+	id: "judgment.maxAttempts",
+	type: "number",
+	default: 3,
+	validate: raw => {
+		if (raw === undefined || raw === null) return;
+		if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw <= 0 || raw > 10) {
+			throw new Error("judgment.maxAttempts must be a positive safe integer no greater than 10");
+		}
+	},
+});
+
 /** Named model presets; no settings-panel UI — managed by `/modelpreset` and the model hub. */
 export const cfgModelPresets = register({
 	id: "modelPresets",

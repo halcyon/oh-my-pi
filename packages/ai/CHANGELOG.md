@@ -5,6 +5,7 @@
 ### Added
 
 - Added `onProviderRetry` to `StreamOptions`, reporting each provider-internal retry (attempt, HTTP status, reason, backoff) before it waits, and `stallSignal`, which fails an in-flight request as a retriable stall when aborted
+- `NativeJudge` accepts `timeoutMs` and `maxAttempts` per connection (`createNativeJudge` forwards them), replacing the hardcoded 10-second per-attempt timeout and 3-attempt retry cap for self-hosted judgment servers.
 - Added `relocateDemotedReasoning` to `StreamOptions`: after a switch to Claude, structured notes from other models' reasoning move into their turns' tool results instead of being left out
 
 ### Changed

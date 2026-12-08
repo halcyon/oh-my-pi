@@ -832,6 +832,38 @@ describe("NativeJudge", () => {
 		]);
 	});
 
+	it("caps retries at maxAttempts, overriding the default of three", async () => {
+		const flaky = (maxAttempts: number | undefined) => {
+			const rec = recorder((_body, sent) => (sent.length > 1 ? answered() : retryable(502)));
+			return { rec, pending: native({ maxAttempts, fetch: rec.fetch }).judge(request) };
+		};
+		// One retry after the transient 502: two requests total, then success.
+		const two = flaky(2);
+		expect((await two.pending).answers.urgent.noul).toBe(0.92);
+		expect(two.rec.sent).toHaveLength(2);
+		// maxAttempts 1: no retry at all — the 502 surfaces after one request.
+		const one = flaky(1);
+		await expect(one.pending).rejects.toBeInstanceOf(JudgmentApiError);
+		expect(one.rec.sent).toHaveLength(1);
+	});
+
+	it("aborts an attempt over timeoutMs instead of the default 10 seconds", async () => {
+		// Real fetch rejects on the request signal's abort; the recorder mirrors that contract.
+		const sent: Sent[] = [];
+		const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+			sent.push({ url: String(url), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+			const signal = init?.signal as AbortSignal;
+			const { promise, reject } = Promise.withResolvers<Response>();
+			signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+			return promise;
+		};
+		const pending = native({ timeoutMs: 20, maxAttempts: 1, fetch }).judge(request);
+		const startedAt = Date.now();
+		await expect(pending).rejects.toThrow();
+		expect(Date.now() - startedAt).toBeLessThan(5_000);
+		expect(sent).toHaveLength(1);
+	});
+
 	it("sends a gateway's credentials-exhausted 502 once but retries any other 502", async () => {
 		const exhausted = {
 			type: "upstream_credentials_exhausted",
