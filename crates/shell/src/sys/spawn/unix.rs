@@ -1746,7 +1746,7 @@ struct UnixProc {
 	/// A measured spawn's pipe from its helper, which reports the
 	/// program's usage there ([`measure`]).
 	#[cfg(target_os = "linux")]
-	report:    Option<fs::File>,
+	report:    Option<measure::Report>,
 	/// Collects the files the process tree changed (seccomp supervisor);
 	/// flushed at the exit, before the next command runs.
 	#[cfg(target_os = "linux")]
@@ -1907,7 +1907,11 @@ impl ExtProc for UnixProc {
 		let ru = self.shared.state.reap(self.pid);
 		self.reaped = true;
 		#[cfg(target_os = "linux")]
-		let ru = self.report.take().and_then(measure::usage).unwrap_or(ru);
+		let ru = self
+			.report
+			.take()
+			.and_then(|r| measure::usage(r.reader))
+			.unwrap_or(ru);
 		let usage = proc_usage(&ru);
 		#[cfg(target_os = "macos")]
 		let usage = match apple {

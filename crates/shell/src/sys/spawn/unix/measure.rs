@@ -594,9 +594,9 @@ static HELPER: LazyLock<Option<Helper>> = LazyLock::new(|| Helper::new().ok());
 
 /// A measured spawn's pipe from the helper.
 pub(super) struct Report {
-	reader: File,
+	pub(super) reader: File,
 	/// `FD`: where the write end goes in the helper.
-	target: i32,
+	target:            i32,
 }
 
 impl Report {
@@ -638,7 +638,7 @@ impl Report {
 		place: Place,
 		seccomp: Option<&Seccomp>,
 		direct: impl FnOnce(&[(i32, Source)]) -> io::Result<(i32, Place)>,
-	) -> (io::Result<(i32, Place)>, Option<File>) {
+	) -> (io::Result<(i32, Place)>, Option<Self>) {
 		let Some(helper) = HELPER.as_ref() else {
 			fds.pop();
 			return (direct(fds), None);
@@ -667,7 +667,7 @@ impl Report {
 				return (Err(io::Error::from_raw_os_error(errno)), None);
 			}
 		}
-		(Ok((pid, place)), Some(self.reader))
+		(Ok((pid, place)), Some(self))
 	}
 }
 

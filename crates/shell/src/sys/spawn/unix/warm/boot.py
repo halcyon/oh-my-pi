@@ -486,6 +486,17 @@ def _omp_warm():
         if job is None or ctl.recv(1) != b"G":
             os._exit(0)
         ctl.close()
+        # libffi keeps the dlopen'd file open for the process's lifetime; a
+        # fresh interpreter never imports ctypes, so the program would see it
+        # in /dev/fd where a fresh one shows nothing. The mapping outlives the
+        # descriptor: ctypes calls still work.
+        for _fd in list(os.listdir("/proc/self/fd")):
+            try:
+                _t = os.readlink("/proc/self/fd/" + _fd)
+            except OSError:
+                continue
+            if "libffi" in _t:
+                os.close(int(_fd))
     except BaseException:
         os._exit(0)
     job()
